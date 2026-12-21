@@ -1,4 +1,5 @@
 #include "../python/py_common.h"
+#include "../python/py_text.h"
 #include <zx.h>
 
 /* StringIO cursors count Unicode characters. BytesIO uses the same cursor
@@ -25,7 +26,7 @@ static Value units(Value value, int binary) {
         i++;
       }
     }
-    zx_set(out, count++, zx_method(value, "slice", start, i));
+    zx_set(out, count++, zxv_units(value, start, i - start));
   }
   return out;
 }
@@ -81,7 +82,7 @@ static Value seek(Value self, Value args) {
 
 static Value value_of(Value self, Value data) {
   return zx_truth(zx_get(self, "$binary")) ? zxv_new_bytes(data)
-                                           : zx_method(data, "join", "");
+                                           : py_join(zx(""), data);
 }
 
 static Value getvalue(Value self, Value args) {
@@ -111,7 +112,7 @@ static Value read_part(Value self, Value args, int line) {
     return value_of(self, zx_array());
   }
   zx_set(self, "$pos", end);
-  return value_of(self, zx_method(data, "slice", pos, end));
+  return value_of(self, zxv_range(data, pos, end - pos));
 }
 
 static Value read_stream(Value self, Value args) {
@@ -151,7 +152,7 @@ static Value truncate_stream(Value self, Value args) {
     py_throw("ValueError", "negative size value");
   }
   if (n < zx_length(data)) {
-    zx_set(self, "$data", zx_method(data, "slice", 0, n));
+    zx_set(self, "$data", zxv_range(data, 0, n));
   }
   return zx(n);
 }
@@ -194,8 +195,7 @@ static Value stream(Value binary, Value args) {
 }
 
 static void zx_module_init(void) {
-  zxv_export(
-      "open", zxv_import("ziran/python/builtin_io.c", "open"));
+  zxv_export("open", zxv_import("ziran/python/builtin_io.c", "open"));
   zxv_export("StringIO", zxv_bind(stream, zx_bool(0)));
   zxv_export("BytesIO", zxv_bind(stream, zx_bool(1)));
   zxv_export("SEEK_SET", zx(0));
