@@ -33,7 +33,7 @@ static Value units(Value value, int binary) {
 
 static Value buffer(Value self) {
   if (zx_truth(zx_get(self, "closed"))) {
-    py_throw("ValueError", "I/O operation on closed file");
+    py_throw("ValueError", "I/O operation on closed file.");
   }
   return zx_get(self, "$data");
 }
@@ -170,6 +170,47 @@ static Value enter_stream(Value self, Value args) {
   return self;
 }
 
+static Value flush_stream(Value self, Value args) {
+  (void)args;
+  buffer(self);
+  return zx_null();
+}
+
+static Value can(Value self, Value args) {
+  (void)args;
+  buffer(self);
+  return zx_bool(1);
+}
+
+static Value is_terminal(Value self, Value args) {
+  (void)args;
+  buffer(self);
+  return zx_bool(0);
+}
+
+static Value next_line(Value self, Value args) {
+  (void)args;
+  Value line = read_part(self, zx_array(), 1);
+  if (!zx_length(line)) {
+    py_throw("StopIteration", "");
+  }
+  return line;
+}
+
+static Value readlines_stream(Value self, Value args) {
+  double hint = py_absent(zx_get(args, 0)) ? -1 : offset(zx_get(args, 0)), read = 0;
+  Value lines = zx_array();
+  while (hint <= 0 || read < hint) {
+    Value line = read_part(self, zx_array(), 1);
+    if (!zx_length(line)) {
+      break;
+    }
+    read += zx_length(line);
+    zx_set(lines, zx_length(lines), line);
+  }
+  return lines;
+}
+
 static Value stream(Value binary, Value args) {
   Value kw;
   size_t n = py_split_args(args, &kw);
@@ -186,6 +227,14 @@ static Value stream(Value binary, Value args) {
   zx_set(self, "readline", zxv_bind(readline_stream, self));
   zx_set(self, "write", zxv_bind(write_stream, self));
   zx_set(self, "seek", zxv_bind(seek, self));
+  zx_set(self, "flush", zxv_bind(flush_stream, self));
+  zx_set(self, "readlines", zxv_bind(readlines_stream, self));
+  zx_set(self, "readable", zxv_bind(can, self));
+  zx_set(self, "writable", zxv_bind(can, self));
+  zx_set(self, "seekable", zxv_bind(can, self));
+  zx_set(self, "isatty", zxv_bind(is_terminal, self));
+  zx_set(self, "__iter__", zxv_bind(enter_stream, self));
+  zx_set(self, "__next__", zxv_bind(next_line, self));
   zx_set(self, "tell", zxv_bind(tell, self));
   zx_set(self, "truncate", zxv_bind(truncate_stream, self));
   zx_set(self, "close", zxv_bind(close_stream, self));
