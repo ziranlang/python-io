@@ -1,4 +1,5 @@
 #include "../python/py_common.h"
+#include "../python/py_members.h"
 #include "../python/py_case.h"
 #include "../python/py_text.h"
 #include <zx.h>
@@ -453,6 +454,15 @@ static Value stream_type(int binary, Value error, Value base) {
   zx_set(type, "__name__", binary ? "BytesIO" : "StringIO");
   zx_set(type, "__module__", "_io");
   zx_set(type, "__base__", base);
+  if (binary) {
+    static const char *const methods[] = {
+        "close",    "detach",    "fileno",     "flush",    "getbuffer", "getvalue",
+        "isatty",   "read",      "read1",      "readable", "readinto",  "readinto1",
+        "readline", "readlines", "seek",       "seekable", "tell",      "truncate",
+        "writable", "write",     "writelines", NULL};
+    static const char *const fields[] = {"closed", NULL};
+    py_class_members(type, methods, fields);
+  }
   return type;
 }
 
