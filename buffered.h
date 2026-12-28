@@ -110,7 +110,7 @@ static Value buffered_seek(Value self, Value args) {
 static Value buffered_truncate(Value self, Value args) {
   Value raw = working_raw(self, "truncate");
   buffered_flush(self, zx_array());
-  return zxv_call(zx_get(raw, "truncate"), args);
+  return zxv_call_this(zx_get(raw, "truncate"), raw, args);
 }
 
 static Value buffered_write(Value self, Value args) {
@@ -211,7 +211,7 @@ static Value raw_field(Value context, Value args) {
 
 static Value raw_method(Value context, Value args) {
   Value raw = attached(zx_get(context, 0));
-  return zxv_call(zx_get(raw, zx_get(context, 1)), args);
+  return zxv_call_this(zx_get(raw, zx_get(context, 1)), raw, args);
 }
 
 static Value make_buffered(Value context, Value args) {

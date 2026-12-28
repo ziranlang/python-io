@@ -31,7 +31,8 @@ static Value wrapper_field(Value context, Value args) {
 }
 
 static Value wrapper_method(Value context, Value args) {
-  return zxv_call(zx_get(text_buffer(zx_get(context, 0)), zx_get(context, 1)), args);
+  Value stream = text_buffer(zx_get(context, 0));
+  return zxv_call_this(zx_get(stream, zx_get(context, 1)), stream, args);
 }
 
 static Value text_encode(Value self, Value text) {
@@ -69,7 +70,8 @@ static Value text_detach(Value self, Value args) {
 
 static Value text_truncate(Value self, Value args) {
   text_flush(self, zx_array());
-  return zxv_call(zx_get(text_buffer(self), "truncate"), args);
+  Value stream = text_buffer(self);
+  return zxv_call_this(zx_get(stream, "truncate"), stream, args);
 }
 
 static void reset_decoding(Value self) {
