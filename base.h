@@ -126,7 +126,7 @@ static Value buffered_into(Value context, Value args) {
   if (py_absent(read)) {
     read = zx_get(self, zx_equal(name, "readinto1") ? "read1" : "read");
   }
-  Value data = zx_call(read, count);
+  Value data = zxv_call_this(read, self, zx_list(count));
   if (py_absent(data)) {
     return zx_null();
   }
@@ -139,6 +139,14 @@ static Value buffered_into(Value context, Value args) {
     zx_set(out, start + i, zx_get(data, i));
   }
   return zx(zx_length(data));
+}
+
+static Value buffered_readinto(Value self, Value args) {
+  return buffered_into(zx_list(self, "readinto"), args);
+}
+
+static Value buffered_readinto1(Value self, Value args) {
+  return buffered_into(zx_list(self, "readinto1"), args);
 }
 
 static Value base_exit(Value self, Value args) {
@@ -200,8 +208,8 @@ static Value base_stream(Value context, Value args) {
   }
   if (buffered) {
     zx_set(self, "read1", zxv_bind(missing_primitive, zx_list(error, "read1")));
-    zx_set(self, "readinto", zxv_bind(buffered_into, zx_list(self, "readinto")));
-    zx_set(self, "readinto1", zxv_bind(buffered_into, zx_list(self, "readinto1")));
+    stream_method(self, "readinto", zxv_callback(buffered_readinto), 1);
+    stream_method(self, "readinto1", zxv_callback(buffered_readinto1), 1);
   }
   if (text) {
     zx_set(self, "readline", zxv_bind(missing_primitive, zx_list(error, "readline")));

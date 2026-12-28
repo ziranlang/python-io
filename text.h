@@ -125,7 +125,8 @@ static int fill_text(Value self, Value stream) {
     if (py_absent(read)) {
       read = zx_get(stream, "read");
     }
-    Value bytes = zx_call(read, 8192), tail = zx_get(self, "$tail");
+    Value bytes = zxv_call_this(read, stream, zx_list(8192));
+    Value tail = zx_get(self, "$tail");
     int final = !zx_length(bytes);
     if (zx_length(tail)) {
       for (int i = 0; i < zx_length(bytes); i++) {
