@@ -141,30 +141,54 @@ static Value buffered_into(Value context, Value args) {
   return zx(zx_length(data));
 }
 
+static Value base_exit(Value self, Value args) {
+  (void)args;
+  zx_method(self, "close");
+  return zx_null();
+}
+
+/* A Python subclass can wrap the C storage in a distinct instance. Use
+ * that instance for hooks such as readinto, flush and close. Python calls
+ * pass an explicit receiver through $fn, native consumers pass `this`. */
+static Value invoke_stream(Value context, Value args) {
+  Value storage = zx_get(context, 0), receiver = zx_get(args, 0);
+  Value self = !py_absent(receiver) && zx_equal(zx_get(receiver, "$inner"), storage)
+                   ? receiver
+                   : storage;
+  return zxv_call2(zx_get(context, 1), self, zxv_range(args, 1, zx_length(args) - 1));
+}
+
+static void stream_method(Value self, const char *name, Value operation, int length) {
+  Value context = zx_list(self, operation);
+  Value method = zxv_bind_receiver(invoke_stream, context, zx(name), zx(length));
+  zx_set(method, "$fn", zxv_bind(invoke_stream, context));
+  zx_set(self, name, method);
+}
+
 static Value base_stream(Value context, Value args) {
   (void)args;
   Value type = zx_get(context, "type"), error = zx_get(context, "error");
   Value name = zx_get(type, "__name__");
   int text = zx_equal(name, "TextIOBase"), buffered = zx_equal(name, "BufferedIOBase");
   Value self = zx_props("$type", type, "closed", zx_bool(0), "$binary", zx_bool(1));
-  zx_set(self, "close", zxv_bind(base_close, self));
-  zx_set(self, "__enter__", zxv_bind(enter_stream, self));
-  zx_set(self, "__exit__", zxv_bind(base_close, self));
+  stream_method(self, "close", zxv_callback(base_close), 0);
+  stream_method(self, "__enter__", zxv_callback(enter_stream), 0);
+  stream_method(self, "__exit__", zxv_callback(base_exit), 3);
   zx_set(self, "flush", zxv_bind(flush_stream, self));
   zx_set(self, "isatty", zxv_bind(is_terminal, self));
   zx_set(self, "readable", zxv_bind(no_capability, self));
   zx_set(self, "writable", zxv_bind(no_capability, self));
   zx_set(self, "seekable", zxv_bind(no_capability, self));
   zx_set(self, "seek", zxv_bind(missing_primitive, zx_list(error, "seek")));
-  zx_set(self, "tell", zxv_bind(base_tell, self));
+  stream_method(self, "tell", zxv_callback(base_tell), 0);
   zx_set(self, "truncate", zxv_bind(missing_primitive, zx_list(error, "truncate")));
   zx_set(self, "fileno", zxv_bind(unsupported_method, zx_list(error, "fileno")));
-  zx_set(self, "readline", zxv_bind(base_readline, self));
-  zx_set(self, "readlines", zxv_bind(base_readlines, self));
-  zx_set(self, "writelines", zxv_bind(writelines, self));
+  stream_method(self, "readline", zxv_callback(base_readline), 1);
+  stream_method(self, "readlines", zxv_callback(base_readlines), 1);
+  stream_method(self, "writelines", zxv_callback(writelines), 1);
   if (zx_equal(name, "RawIOBase")) {
-    zx_set(self, "read", zxv_bind(raw_read, self));
-    zx_set(self, "readall", zxv_bind(raw_readall, self));
+    stream_method(self, "read", zxv_callback(raw_read), 1);
+    stream_method(self, "readall", zxv_callback(raw_readall), 0);
     zx_set(self, "readinto", zxv_bind(abstract_raw, self));
     zx_set(self, "write", zxv_bind(abstract_raw, self));
   }
