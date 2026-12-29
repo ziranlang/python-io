@@ -4,8 +4,8 @@
   "license": "BSD-3-Clause",
   "description": "Python interfaces for io, pyio.",
   "dependencies": {
-    "ziran/python": "274a4d9f9a3b00f8d2525c739587004608c4ec1f",
-    "ziran/python-codecs": "3f6e3243b49cf770fdd5d4289412196dc97cadc2",
+    "ziran/python": "3a2f0f51a94681eb4298cbba0eb2585acd3d3a61",
+    "ziran/python-codecs": "feb568b4abd2a06cd90f86df6e0af566a22f268b",
     "ziran/text": "22cd27196261afe2d3bc5515da2979d1e23b197e"
   },
   "entries": {
