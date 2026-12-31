@@ -158,16 +158,7 @@ static Value read1(Value self, Value args) {
 static Value writable_buffer(Value self, Value method, Value args) {
   one_argument(self, method, args);
   Value dest = zx_get(args, 0);
-  if (py_absent(dest) || !zx_truth(zx_get(dest, "$buffer")) ||
-      zx_truth(zx_get(dest, "$released")) || zx_truth(zx_get(dest, "$readonly")) ||
-      (zx_number(zx_get(dest, "$count")) != 1 &&
-       zx_number(zx_get(dest, "$stride")) != 1)) {
-    Value name = py_absent(dest) ? zx("None") : py_type_name(dest);
-    py_throw_val("TypeError",
-                 zx_join(method,
-                         "() argument must be read-write bytes-like object, not ",
-                         name));
-  }
+  py_check_readinto(dest, method, 0);
   return dest;
 }
 
@@ -371,6 +362,12 @@ static Value stream(Value context, Value args) {
   zx_set(self, "__iter__", zxv_bind(enter_stream, self));
   zx_set(self, "__next__", zxv_bind(next_line, self));
   zx_set(self, "tell", zxv_bind(tell, self));
+  if (zx_truth(binary)) {
+    /* Consumers may batch reads only while these methods are unchanged. */
+    zx_set(self, "$bufferMethods",
+           zx_list(zx_get(self, "readinto"), zx_get(self, "read"), zx_get(self, "seek"),
+                   zx_get(self, "tell")));
+  }
   zx_set(self, "truncate", zxv_bind(truncate_stream, self));
   zx_set(self, "close", zxv_bind(close_stream, self));
   zx_set(self, "__enter__", zxv_bind(enter_stream, self));
