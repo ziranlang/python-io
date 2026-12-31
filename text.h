@@ -75,7 +75,7 @@ static Value text_truncate(Value self, Value args) {
 }
 
 static void reset_decoding(Value self) {
-  zx_set(self, "$input", zx_array());
+  zx_set(self, "$input", zx(""));
   zx_set(self, "$original", zx(""));
   zx_set(self, "$next", 0);
   zx_set(self, "$pending", 0);
@@ -127,20 +127,25 @@ static int fill_text(Value self, Value stream) {
     }
     Value bytes = zxv_call_this(read, stream, zx_list(8192));
     Value tail = zx_get(self, "$tail");
-    int final = !zx_length(bytes);
+    int received = zx_length(bytes);
+    int final = !received;
     if (zx_length(tail)) {
-      for (int i = 0; i < zx_length(bytes); i++) {
-        zxv_append(tail, zx_get(bytes, i));
-      }
-      bytes = zxv_new_bytes(tail);
+      Value combined = zxv_new_bytes(zx(zx_length(tail) + zx_length(bytes)));
+      zx_method(combined, "set", tail);
+      zx_method(combined, "set", bytes, zx_length(tail));
+      bytes = combined;
     }
     Value text;
     if (zx_truth(zx_get(self, "$utf8"))) {
       Value pair = zx_call(zxv_import("ziran/python-codecs/codecs.c", "utf_8_decode"),
                            bytes, zx_get(self, "errors"), zx_bool(final));
       int used = zx_number(zx_get(pair, 1));
-      zx_set(self, "$tail",
-             zxv_range(py_to_array(bytes), used, zx_length(bytes) - used));
+      // Only the incomplete character belongs to the next decoder call.
+      Value remaining = zx_array();
+      for (int i = used; i < zx_length(bytes); i++) {
+        zxv_append(remaining, zx_get(bytes, i));
+      }
+      zx_set(self, "$tail", remaining);
       text = zx_get(pair, 0);
     } else {
       text = zx_call(zxv_import("ziran/python-codecs/codecs.c", "decode"), bytes,
@@ -151,8 +156,10 @@ static int fill_text(Value self, Value stream) {
       text = scan_newlines(self, text, final);
     }
     if (zx_length(text) || final) {
+      zx_set(self, "$received", received);
+      zx_set(self, "$snapshot", zx_length(bytes));
       zx_set(self, "$original", original);
-      zx_set(self, "$input", units(text, 0));
+      zx_set(self, "$input", text);
       zx_set(self, "$next", 0);
       return zx_length(text) != 0;
     }
@@ -168,30 +175,42 @@ static Value text_read(Value context, Value args) {
   }
   double count = py_absent(zx_get(args, 0)) ? -1 : offset(zx_get(args, 0));
   Value out = zx_array();
+  int pair = zx_equal(newline, "\r\n"), universal = zx_equal(newline, "");
+  unsigned stop = zx_equal(newline, "\r") ? '\r' : '\n';
+  int previous_cr = 0;
   drain(self, stream);
-  while (count < 0 || zx_length(out) < count) {
+  while (count != 0) {
     if (!available(self) && !fill_text(self, stream)) {
       break;
     }
     zx_set(self, "$reading", zx_bool(1));
-    int next = zx_number(zx_get(self, "$next"));
-    Value input = zx_get(self, "$input"), c = zx_get(input, next);
-    zx_set(self, "$next", next + 1);
-    zxv_append(out, c);
-    if (line) {
-      if (zx_equal(newline, "\r\n")) {
-        if (zx_equal(c, "\n") && zx_length(out) > 1 &&
-            zx_equal(zx_get(out, zx_length(out) - 2), "\r")) {
-          break;
-        }
-      } else if (zx_equal(newline, "")) {
-        if (zx_equal(c, "\n") ||
-            (zx_equal(c, "\r") && !zx_equal(zx_get(input, next + 1), "\n"))) {
-          break;
-        }
-      } else if (zx_equal(c, py_absent(newline) ? zx("\n") : newline)) {
-        break;
+    Value input = zx_get(self, "$input");
+    size_t start = zx_number(zx_get(self, "$next")), end = zx_length(input);
+    size_t next = start;
+    int complete = 0;
+    // The cursor indexes UTF-16 storage. Bounded reads count code points.
+    if (!line && count < 0) {
+      next = end;
+    }
+    while (next < end && count != 0) {
+      unsigned c = py_string_point(input, &next);
+      if (count > 0) {
+        count--;
       }
+      if (line) {
+        complete = (c == stop && (!pair || previous_cr)) ||
+                   (universal && c == '\r' &&
+                    (next == end || zx_char_code(input, next) != '\n'));
+        if (complete) {
+          break;
+        }
+        previous_cr = c == '\r';
+      }
+    }
+    zxv_append(out, zxv_units(input, start, next - start));
+    zx_set(self, "$next", next);
+    if (complete) {
+      break;
     }
   }
   return py_join(zx(""), out);
@@ -204,28 +223,73 @@ static Value position_part(double value, int shift) {
   return zxv_integer_shift_left(zx_call(integer, value), zx_call(integer, shift));
 }
 
+/* A decoder can stop either before a CR or just after it with the CR
+ * pending. Match TextIOWrapper's byte estimate and exponential backoff
+ * when both positions represent the same number of decoded characters. */
+static int pending_at_cursor(Value self, Value rest, int unread) {
+  Value input = zx_get(self, "$input");
+  size_t cursor = zx_number(zx_get(self, "$next")), end = zx_length(input);
+  int used = 0, total = 0;
+  for (size_t i = 0; i < end;) {
+    py_string_point(input, &i);
+    total++;
+    if (i <= cursor) {
+      used++;
+    }
+  }
+  if (!used) {
+    return 0;
+  }
+  int estimate = (zx_number(zx_get(self, "$received")) / total) * used;
+  int after_cr = zx_number(zx_get(self, "$snapshot")) -
+                 zx_length(zx_get(self, "$tail")) - unread + 1;
+  // An estimate inside the following encoded character backs up to
+  // the CR, since those bytes are still buffered by the decoder.
+  int boundary = after_cr;
+  if (estimate > after_cr && zx_length(rest) > 1) {
+    size_t end = 1;
+    py_string_point(rest, &end);
+    boundary += zx_length(text_encode(self, zxv_units(rest, 1, end - 1))) - 1;
+  }
+  for (int back = 1; estimate > boundary; back *= 2) {
+    estimate -= back;
+  }
+  return estimate >= after_cr;
+}
+
 static Value text_tell(Value self, Value args) {
   text_flush(self, args);
   double position = zx_number(zx_method(text_buffer(self), "tell")) -
                     zx_length(zx_get(self, "$tail"));
-  Value original = units(zx_get(self, "$original"), 0);
-  int next = zx_number(zx_get(self, "$next")), at = 0;
-  int translate = zx_truth(zx_get(self, "$translate"));
-  for (int i = 0; i < next; i++) {
-    if (translate && zx_equal(zx_get(original, at), "\r") &&
-        zx_equal(zx_get(original, at + 1), "\n")) {
+  Value original = zx_get(self, "$original");
+  int at = zx_number(zx_get(self, "$next"));
+  // Only translated CRLF pairs change the width of the consumed prefix.
+  if (zx_truth(zx_get(self, "$translate"))) {
+    int from = 0;
+    while (from < at) {
+      int pair = zxv_find(original, zx("\r\n"), from);
+      if (pair < 0 || pair >= at) {
+        break;
+      }
       at++;
+      from = pair + 2;
     }
-    at++;
   }
-  Value rest = zxv_range(original, at, zx_length(original) - at);
-  position -= zx_length(text_encode(self, py_join(zx(""), rest)));
-  if (zx_truth(zx_get(self, "$pending")) && at + 1 == zx_length(original)) {
+  Value rest = zxv_units(original, at, zx_length(original) - at);
+  int unread = zx_length(text_encode(self, rest));
+  position -= unread;
+  if ((zx_truth(zx_get(self, "$pending")) && at + 1 == zx_length(original)) ||
+      (!zx_truth(zx_get(self, "$newline")) && zx_length(rest) &&
+       zx_char_code(rest, 0) == '\r' && pending_at_cursor(self, rest, unread))) {
     return zxv_integer_add(position_part(position + 1, 0), position_part(1, 64));
   }
   if (!zx_truth(zx_get(self, "$newline")) && at &&
-      zx_equal(zx_get(original, at - 1), "\r")) {
-    int bytes = zx_length(rest) ? zx_length(text_encode(self, zx_get(rest, 0))) : 0;
+      zx_char_code(original, at - 1) == '\r') {
+    size_t width = 0;
+    if (zx_length(rest)) {
+      py_string_point(rest, &width);
+    }
+    int bytes = width ? zx_length(text_encode(self, zxv_units(rest, 0, width))) : 0;
     Value cookie = zxv_integer_add(position_part(position, 0), position_part(1, 64));
     cookie = zxv_integer_add(cookie, position_part(1, 128));
     return zxv_integer_add(cookie,
