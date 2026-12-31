@@ -19,20 +19,7 @@ static Value units(Value value, int binary) {
     py_throw_val("TypeError",
                  zx_join("string argument expected, got '", py_type_name(value), "'"));
   }
-  Value out = zx_array();
-  int count = 0;
-  for (int i = 0; i < zx_length(value);) {
-    int start = i;
-    int high = (int)zx_char_code(value, i++);
-    if (high >= 0xd800 && high < 0xdc00 && i < zx_length(value)) {
-      int low = (int)zx_char_code(value, i);
-      if (low >= 0xdc00 && low < 0xe000) {
-        i++;
-      }
-    }
-    zx_set(out, count++, zxv_units(value, start, i - start));
-  }
-  return out;
+  return py_string_characters(zxv_to_string(value));
 }
 
 static Value buffer(Value self) {
