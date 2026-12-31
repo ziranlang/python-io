@@ -13,7 +13,7 @@ static Value units(Value value, int binary) {
       py_throw_val("TypeError", zx_join("a bytes-like object is required, not '",
                                         py_type_name(value), "'"));
     }
-    return py_to_array(value);
+    return zxv_new_bytes(value);
   }
   if (!zxv_is_string(value)) {
     py_throw_val("TypeError",
@@ -29,6 +29,16 @@ static Value buffer(Value self) {
                                : "I/O operation on closed file");
   }
   return zx_get(self, "$data");
+}
+
+/* Keep a private compact snapshot for binary reads. A write or a writable
+ * export needs the growable array shared by all views of this stream. */
+static Value mutable_data(Value self, Value data) {
+  if (!zxv_is_array(data)) {
+    data = py_to_array(data);
+    zx_set(self, "$data", data);
+  }
+  return data;
 }
 
 static double offset(Value v) {
@@ -105,6 +115,9 @@ static Value read_part(Value self, Value args, int line) {
     return value_of(self, zx_array());
   }
   zx_set(self, "$pos", end);
+  if (!zxv_is_array(data)) {
+    return zx_method(data, "slice", pos, end);
+  }
   return value_of(self, zxv_range(data, pos, end - pos));
 }
 
@@ -122,7 +135,7 @@ static Value getbuffer(Value self, Value args) {
   if (zx_length(args)) {
     py_throw("TypeError", "getbuffer() takes no arguments");
   }
-  Value data = buffer(self), owner = zx_get(self, "$exporter");
+  Value data = mutable_data(self, buffer(self)), owner = zx_get(self, "$exporter");
   if (py_absent(owner)) {
     owner = zx_props("$buffer", zx_bool(1), "$exports", 0);
     zx_set(self, "$exporter", owner);
@@ -193,6 +206,7 @@ static Value write_stream(Value self, Value args) {
   if (pos + zx_length(input) > 2147483647) {
     py_throw("OverflowError", "stream is too large");
   }
+  data = mutable_data(self, data);
   Value zero = binary ? zx(0) : zxv_char(0);
   for (double i = zx_length(data); i < pos; i++) {
     zx_set(data, i, zero);
@@ -256,7 +270,8 @@ static Value truncate_stream(Value self, Value args) {
     py_throw("ValueError", "negative size value");
   }
   if (n < zx_length(data)) {
-    zx_set(self, "$data", zxv_range(data, 0, n));
+    zx_set(self, "$data",
+           zxv_is_array(data) ? zxv_range(data, 0, n) : zx_method(data, "slice", 0, n));
   }
   return zx(n);
 }
