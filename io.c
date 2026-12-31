@@ -204,14 +204,19 @@ static Value write_stream(Value self, Value args) {
   return zx(zx_length(input));
 }
 
-static void write_line(Value self, Value line) {
+static void write_line(Value self, Value line, int bytes_io) {
+  /* BytesIO writes directly to storage. IOBase calls the public write hook. */
+  if (bytes_io) {
+    write_stream(self, zx_list(line));
+    return;
+  }
   if (py_absent(zx_get(self, "write"))) {
     py_throw("AttributeError", "'IOBase' object has no attribute 'write'");
   }
   zx_method(self, "write", line);
 }
 
-static Value writelines(Value self, Value args) {
+static Value write_lines(Value self, Value args, int bytes_io) {
   one_argument(self, zx("writelines"), args);
   buffer(self);
   Value items = zx_get(args, 0);
@@ -225,14 +230,22 @@ static Value writelines(Value self, Value args) {
       if (zx_truth(zx_get(step, "done"))) {
         return zx_null();
       }
-      write_line(self, zx_get(step, "value"));
+      write_line(self, zx_get(step, "value"), bytes_io);
     }
   }
   Value lines = py_to_array(items);
   for (int i = 0; i < zx_length(lines); i++) {
-    write_line(self, zx_get(lines, i));
+    write_line(self, zx_get(lines, i), bytes_io);
   }
   return zx_null();
+}
+
+static Value writelines(Value self, Value args) {
+  return write_lines(self, args, 0);
+}
+
+static Value bytes_writelines(Value self, Value args) {
+  return write_lines(self, args, 1);
 }
 
 static Value truncate_stream(Value self, Value args) {
@@ -317,6 +330,70 @@ static Value unsupported_method(Value context, Value args) {
   zxv_throw(zx_call(zx_get(context, 0), zx_get(context, 1)));
 }
 
+#include "base.h"
+
+/* Class calls like BytesIO.read(stream, n) invoke the descriptor's original
+ * implementation, even if the instance or a subclass overrides read. */
+static Value explicit_stream_method(Value member, Value args) {
+  Value self = py_member_receiver(member, args);
+  Value inner = zx_get(self, "$inner");
+  if (!py_absent(inner)) {
+    self = inner;
+  }
+  Value name = zx_get(member, "__name__");
+  Value context = self;
+  if (zx_equal(name, "readinto") || zx_equal(name, "readinto1")) {
+    context = zx_list(self, name);
+  } else if (zx_equal(name, "fileno") || zx_equal(name, "detach")) {
+    context = zx_list(zx_get(member, "error"), name);
+  }
+  return zxv_call2(zx_get(member, "operation"), context,
+                   zxv_range(args, 1, zx_length(args) - 1));
+}
+
+static void stream_methods(Value self, Value error, int binary, int on_type) {
+#define STREAM_METHOD(name, fn, context)                                               \
+  do {                                                                                 \
+    if (on_type) {                                                                     \
+      Value member = zx_props("__objclass__", self, "__name__", name, "operation",     \
+                              zxv_callback(fn), "error", error);                       \
+      zx_set(self, name, zxv_bind(explicit_stream_method, member));                    \
+    } else {                                                                           \
+      zx_set(self, name, zxv_bind(fn, context));                                       \
+    }                                                                                  \
+  } while (0)
+  STREAM_METHOD("getvalue", getvalue, self);
+  STREAM_METHOD("read", read_stream, self);
+  STREAM_METHOD("readline", readline_stream, self);
+  STREAM_METHOD("write", write_stream, self);
+  STREAM_METHOD("fileno", unsupported_method, zx_list(error, "fileno"));
+  STREAM_METHOD("detach", unsupported_method, zx_list(error, "detach"));
+  if (binary) {
+    STREAM_METHOD("writelines", bytes_writelines, self);
+    STREAM_METHOD("getbuffer", getbuffer, self);
+    STREAM_METHOD("read1", read1, self);
+    STREAM_METHOD("readinto", readinto, zx_list(self, "readinto"));
+    STREAM_METHOD("readinto1", readinto, zx_list(self, "readinto1"));
+  } else {
+    STREAM_METHOD("writelines", writelines, self);
+  }
+  STREAM_METHOD("seek", seek, self);
+  STREAM_METHOD("flush", flush_stream, self);
+  STREAM_METHOD("readlines", readlines_stream, self);
+  STREAM_METHOD("readable", can, self);
+  STREAM_METHOD("writable", can, self);
+  STREAM_METHOD("seekable", can, self);
+  STREAM_METHOD("isatty", is_terminal, self);
+  STREAM_METHOD("__iter__", enter_stream, self);
+  STREAM_METHOD("__next__", next_line, self);
+  STREAM_METHOD("tell", tell, self);
+  STREAM_METHOD("truncate", truncate_stream, self);
+  STREAM_METHOD("close", close_stream, self);
+  STREAM_METHOD("__enter__", enter_stream, self);
+  STREAM_METHOD("__exit__", base_exit, self);
+#undef STREAM_METHOD
+}
+
 static Value stream(Value context, Value args) {
   Value binary = zx_get(context, 0), error = zx_get(context, 1);
   Value kw;
@@ -330,19 +407,8 @@ static Value stream(Value context, Value args) {
   Value self =
       zx_props("$data", data, "$binary", binary, "$pos", 0, "closed", zx_bool(0));
   zx_set(self, "$type", zx_get(context, 2));
-  zx_set(self, "getvalue", zxv_bind(getvalue, self));
-  zx_set(self, "read", zxv_bind(read_stream, self));
-  zx_set(self, "readline", zxv_bind(readline_stream, self));
-  zx_set(self, "write", zxv_bind(write_stream, self));
-  zx_set(self, "writelines", zxv_bind(writelines, self));
-  zx_set(self, "fileno", zxv_bind(unsupported_method, zx_list(error, "fileno")));
-  zx_set(self, "detach", zxv_bind(unsupported_method, zx_list(error, "detach")));
-  if (zx_truth(binary)) {
-    zx_set(self, "getbuffer", zxv_bind(getbuffer, self));
-    zx_set(self, "read1", zxv_bind(read1, self));
-    zx_set(self, "readinto", zxv_bind(readinto, zx_list(self, "readinto")));
-    zx_set(self, "readinto1", zxv_bind(readinto, zx_list(self, "readinto1")));
-  } else {
+  stream_methods(self, error, zx_truth(binary), 0);
+  if (!zx_truth(binary)) {
     zx_set(self, "encoding", zx_null());
     zx_set(self, "errors", zx_null());
     zxv_define_property(
@@ -352,26 +418,12 @@ static Value stream(Value context, Value args) {
         self, zx("line_buffering"),
         zx_props("get", zxv_bind(text_field, zx_list(self, zx_bool(0)))));
   }
-  zx_set(self, "seek", zxv_bind(seek, self));
-  zx_set(self, "flush", zxv_bind(flush_stream, self));
-  zx_set(self, "readlines", zxv_bind(readlines_stream, self));
-  zx_set(self, "readable", zxv_bind(can, self));
-  zx_set(self, "writable", zxv_bind(can, self));
-  zx_set(self, "seekable", zxv_bind(can, self));
-  zx_set(self, "isatty", zxv_bind(is_terminal, self));
-  zx_set(self, "__iter__", zxv_bind(enter_stream, self));
-  zx_set(self, "__next__", zxv_bind(next_line, self));
-  zx_set(self, "tell", zxv_bind(tell, self));
   if (zx_truth(binary)) {
     /* Consumers may batch reads only while these methods are unchanged. */
     zx_set(self, "$bufferMethods",
            zx_list(zx_get(self, "readinto"), zx_get(self, "read"), zx_get(self, "seek"),
                    zx_get(self, "tell")));
   }
-  zx_set(self, "truncate", zxv_bind(truncate_stream, self));
-  zx_set(self, "close", zxv_bind(close_stream, self));
-  zx_set(self, "__enter__", zxv_bind(enter_stream, self));
-  zx_set(self, "__exit__", zxv_bind(close_stream, self));
   return self;
 }
 
@@ -425,7 +477,6 @@ static Value text_encoding(Value unused, Value args) {
   return py_absent(encoding) ? zx("locale") : encoding;
 }
 
-#include "base.h"
 #include "buffered.h"
 #include "file.h"
 #include "newlines.h"
@@ -438,15 +489,10 @@ static Value stream_type(int binary, Value error, Value base) {
   zx_set(type, "__name__", binary ? "BytesIO" : "StringIO");
   zx_set(type, "__module__", "_io");
   zx_set(type, "__base__", base);
-  if (binary) {
-    static const char *const methods[] = {
-        "close",    "detach",    "fileno",     "flush",    "getbuffer", "getvalue",
-        "isatty",   "read",      "read1",      "readable", "readinto",  "readinto1",
-        "readline", "readlines", "seek",       "seekable", "tell",      "truncate",
-        "writable", "write",     "writelines", NULL};
-    static const char *const fields[] = {"closed", NULL};
-    py_class_members(type, methods, fields);
-  }
+  stream_methods(type, error, binary, 1);
+  static const char *const methods[] = {NULL};
+  static const char *const fields[] = {"closed", NULL};
+  py_class_members(type, methods, fields);
   return type;
 }
 

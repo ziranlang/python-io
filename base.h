@@ -151,8 +151,7 @@ static Value buffered_readinto1(Value self, Value args) {
 
 static Value base_exit(Value self, Value args) {
   (void)args;
-  zx_method(self, "close");
-  return zx_null();
+  return zx_method(self, "close");
 }
 
 /* A Python subclass can wrap the C storage in a distinct instance. Use
