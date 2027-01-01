@@ -5,7 +5,7 @@
   "description": "Python interfaces for io, pyio.",
   "dependencies": {
     "ziran/python": "8f657dcaf10e5a9c91027f6801aa589569a1e166",
-    "ziran/python-codecs": "b2e5a4dec159293ef5b0a4d4d93ced3e20f87d35",
+    "ziran/python-codecs": "8874c929759256a84a99417aa74c0050dd9b3bf7",
     "ziran/text": "b4b18e681b5e3b39352627aade4daae32b15e997"
   },
   "entries": {
